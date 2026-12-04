@@ -28,6 +28,12 @@ function isCnic(value) {
   return /^\d{13}$/.test(value);
 }
 
+// Mobile number ko compare karne ke liye last 10 digits nikalna (e.g. 03001234567 -> 3001234567)
+function normalizeMobileKey(mobile) {
+  const digits = String(mobile || "").replace(/\D/g, "");
+  return digits.length >= 10 ? digits.slice(-10) : digits;
+}
+
 async function querySource(term) {
   const formBody = new URLSearchParams({
     numberCnic: term,
@@ -92,7 +98,10 @@ function deduplicateRecords(list) {
   const unique = [];
 
   for (const item of list) {
-    const key = `${item.mobile}|${item.name}|${item.cnic}|${item.address}`;
+    const mobileKey = normalizeMobileKey(item.mobile);
+    const cnicKey = normalizeQuery(item.cnic);
+    const key = `${mobileKey}|${cnicKey}`;
+
     if (!seen.has(key)) {
       seen.add(key);
       unique.push(item);
@@ -102,7 +111,6 @@ function deduplicateRecords(list) {
 }
 
 export default async function handler(req, res) {
-  // CORS Headers
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
@@ -141,10 +149,9 @@ export default async function handler(req, res) {
     });
   }
 
-  let finalRecords = [...initial.records];
+  let finalRecords = [];
   let matchedCnics = [];
 
-  // Agar input CNIC nahi hai (yani number hai), to milne wale CNIC(s) se dobara multi-data fetch karein
   if (!isCnic(queryVal)) {
     matchedCnics = [
       ...new Set(
@@ -154,14 +161,19 @@ export default async function handler(req, res) {
       )
     ];
 
+    const cnicRecords = [];
     for (const cnic of matchedCnics) {
       const cnicResult = await querySource(cnic);
       if (cnicResult.ok && cnicResult.records.length > 0) {
-        finalRecords.push(...cnicResult.records);
+        cnicRecords.push(...cnicResult.records);
       }
     }
+
+    // Agar CNIC se multi-data mil gaya to sirf wahi use karein, warna fallback mein initial record rakhein
+    finalRecords = cnicRecords.length > 0 ? cnicRecords : initial.records;
   } else {
     matchedCnics = [queryVal];
+    finalRecords = initial.records;
   }
 
   finalRecords = deduplicateRecords(finalRecords);
