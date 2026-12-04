@@ -1,104 +1,68 @@
 import * as cheerio from "cheerio";
 
+const TARGET_URL = "https://selfownerdetails.com/numberData.php";
+
+const HEADERS = {
+  "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
+  "accept-language": "en-US",
+  "cache-control": "max-age=0",
+  "content-type": "application/x-www-form-urlencoded",
+  "origin": "https://selfownerdetails.com",
+  "referer": "https://selfownerdetails.com/",
+  "sec-ch-ua": '"Chromium";v="127", "Not)A;Brand";v="99", "Microsoft Edge Simulate";v="127", "Lemur";v="127"',
+  "sec-ch-ua-mobile": "?1",
+  "sec-ch-ua-platform": '"Android"',
+  "sec-fetch-dest": "document",
+  "sec-fetch-mode": "navigate",
+  "sec-fetch-site": "same-origin",
+  "sec-fetch-user": "?1",
+  "upgrade-insecure-requests": "1",
+  "user-agent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Mobile Safari/537.36"
+};
+
 function normalizeQuery(rawValue) {
   return String(rawValue || "").replace(/[\s\-]+/g, "").trim();
 }
 
-export default async function handler(req, res) {
-  // CORS Headers (taake kisi bhi frontend se CORS error na aaye)
-  res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+function isCnic(value) {
+  return /^\d{13}$/.test(value);
+}
 
-  // Preflight OPTIONS request handle karna
-  if (req.method === "OPTIONS") {
-    return res.status(204).end();
-  }
-
-  if (req.method !== "GET") {
-    return res.status(405).json({ status: false, message: "Only GET method is allowed" });
-  }
-
-  const rawQuery = req.query.num || req.query.query || req.query.cnic;
-  const debug = ["1", "true", "yes"].includes(String(req.query.debug || "").toLowerCase());
-
-  const queryVal = normalizeQuery(rawQuery);
-  if (!queryVal) {
-    return res.status(400).json({
-      status: false,
-      message: "Please provide ?num= parameter (mobile number or 13-digit CNIC)"
-    });
-  }
-
-  const url = "https://selfownerdetails.com/numberData.php";
-
-  const headers = {
-    "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
-    "accept-language": "en-US",
-    "cache-control": "max-age=0",
-    "content-type": "application/x-www-form-urlencoded",
-    "origin": "https://selfownerdetails.com",
-    "referer": "https://selfownerdetails.com/",
-    "sec-ch-ua": '"Chromium";v="127", "Not)A;Brand";v="99", "Microsoft Edge Simulate";v="127", "Lemur";v="127"',
-    "sec-ch-ua-mobile": "?1",
-    "sec-ch-ua-platform": '"Android"',
-    "sec-fetch-dest": "document",
-    "sec-fetch-mode": "navigate",
-    "sec-fetch-site": "same-origin",
-    "sec-fetch-user": "?1",
-    "upgrade-insecure-requests": "1",
-    "user-agent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Mobile Safari/537.36"
-  };
-
+async function querySource(term) {
   const formBody = new URLSearchParams({
-    numberCnic: queryVal,
+    numberCnic: term,
     authorized: "yes",
     search: ""
   });
 
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 15000);
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 15000);
 
-    const response = await fetch(url, {
+  try {
+    const response = await fetch(TARGET_URL, {
       method: "POST",
-      headers,
+      headers: HEADERS,
       body: formBody.toString(),
       signal: controller.signal
     });
 
     clearTimeout(timeoutId);
-    const html = await response.text();
 
     if (!response.ok) {
-      const errOut = {
-        status: false,
-        message: `Upstream server error: ${response.status}`
-      };
-      if (debug) errOut.debug_html_snippet = html.slice(0, 1500);
-      return res.status(502).json(errOut);
+      return { ok: false, error: `Upstream server error: ${response.status}`, records: [] };
     }
 
-    // Cheerio se HTML parse karna
+    const html = await response.text();
     const $ = cheerio.load(html);
     const table = $("table").first();
 
     if (!table.length) {
-      const notFoundOut = {
-        status: false,
-        message: "No record found or blocked/challenge by source"
-      };
-      if (debug) {
-        notFoundOut.debug_text_preview = $("body").text().replace(/\s+/g, " ").trim().slice(0, 1000);
-        notFoundOut.debug_html_snippet = html.slice(0, 2000);
-      }
-      return res.status(404).json(notFoundOut);
+      return { ok: true, error: null, records: [] };
     }
 
     const records = [];
     const rows = table.find("tr");
 
-    // Index 1 se loop chalayenge (0 header row hoti hai)
     rows.slice(1).each((_, row) => {
       const cols = $(row)
         .find("td")
@@ -115,33 +79,100 @@ export default async function handler(req, res) {
       }
     });
 
-    if (records.length === 0) {
-      const emptyOut = {
-        status: false,
-        message: "Table found, but no matching data rows"
-      };
-      if (debug) emptyOut.debug_html_snippet = $.html(table).slice(0, 2000);
-      return res.status(404).json(emptyOut);
+    return { ok: true, error: null, records };
+  } catch (err) {
+    clearTimeout(timeoutId);
+    const msg = err.name === "AbortError" ? "Request timed out while contacting source" : err.message;
+    return { ok: false, error: msg, records: [] };
+  }
+}
+
+function deduplicateRecords(list) {
+  const seen = new Set();
+  const unique = [];
+
+  for (const item of list) {
+    const key = `${item.mobile}|${item.name}|${item.cnic}|${item.address}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      unique.push(item);
     }
+  }
+  return unique;
+}
 
-    const result = {
-      status: true,
-      query: queryVal,
-      count: records.length,
-      data: records,
-      developer: "Ramzan Ahsan"
-    };
+export default async function handler(req, res) {
+  // CORS Headers
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
 
-    if (debug) {
-      result.debug_rows_count = rows.length;
-    }
+  if (req.method === "OPTIONS") {
+    return res.status(204).end();
+  }
 
-    return res.status(200).json(result);
-  } catch (error) {
-    const isTimeout = error.name === "AbortError";
-    return res.status(502).json({
+  if (req.method !== "GET") {
+    return res.status(405).json({ status: false, message: "Only GET method is allowed" });
+  }
+
+  const rawQuery = req.query.num || req.query.query || req.query.cnic;
+  const queryVal = normalizeQuery(rawQuery);
+
+  if (!queryVal) {
+    return res.status(400).json({
       status: false,
-      message: isTimeout ? "Request timed out while contacting source" : error.message
+      message: "Please provide ?num= parameter (mobile number or 13-digit CNIC)"
     });
   }
+
+  const initial = await querySource(queryVal);
+
+  if (!initial.ok) {
+    return res.status(502).json({
+      status: false,
+      message: initial.error
+    });
+  }
+
+  if (initial.records.length === 0) {
+    return res.status(404).json({
+      status: false,
+      message: "No record found"
+    });
+  }
+
+  let finalRecords = [...initial.records];
+  let matchedCnics = [];
+
+  // Agar input CNIC nahi hai (yani number hai), to milne wale CNIC(s) se dobara multi-data fetch karein
+  if (!isCnic(queryVal)) {
+    matchedCnics = [
+      ...new Set(
+        initial.records
+          .map((r) => normalizeQuery(r.cnic))
+          .filter((c) => isCnic(c))
+      )
+    ];
+
+    for (const cnic of matchedCnics) {
+      const cnicResult = await querySource(cnic);
+      if (cnicResult.ok && cnicResult.records.length > 0) {
+        finalRecords.push(...cnicResult.records);
+      }
+    }
+  } else {
+    matchedCnics = [queryVal];
+  }
+
+  finalRecords = deduplicateRecords(finalRecords);
+
+  return res.status(200).json({
+    status: true,
+    query: queryVal,
+    type: isCnic(queryVal) ? "cnic" : "number",
+    cnics: matchedCnics,
+    count: finalRecords.length,
+    data: finalRecords,
+    developer: "Ramzan Ahsan"
+  });
 }
