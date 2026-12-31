@@ -1,14 +1,14 @@
 import * as cheerio from "cheerio";
 
-const TARGET_URL = "https://selfownerdetails.com/numberData.php";
+const TARGET_URL = "https://selfsimdata.com/numberData.php";
 
 const HEADERS = {
   "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
   "accept-language": "en-US",
   "cache-control": "max-age=0",
   "content-type": "application/x-www-form-urlencoded",
-  "origin": "https://selfownerdetails.com",
-  "referer": "https://selfownerdetails.com/",
+  "origin": "https://selfsimdata.com",
+  "referer": "https://selfsimdata.com/",
   "sec-ch-ua": '"Chromium";v="127", "Not)A;Brand";v="99", "Microsoft Edge Simulate";v="127", "Lemur";v="127"',
   "sec-ch-ua-mobile": "?1",
   "sec-ch-ua-platform": '"Android"',
